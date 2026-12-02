@@ -8,7 +8,7 @@ public class EncryptionApp {
         String textToEncrypt = "Hello, Java World! Привіт Світ!";
         char key = 'K';
         String fileName = "encrypted.txt";
-        // 1. Шифрування та запис у файл
+        // шифрування та запис у файл
         try (Writer fileWriter = new FileWriter(fileName);
              EncryptWriter encryptWriter = new EncryptWriter(fileWriter, key)) {
 
@@ -18,7 +18,7 @@ public class EncryptionApp {
         } catch (IOException e) {
             System.err.println("Помилка запису: " + e.getMessage());
         }
-        // 2. Дешифрування та читання з файлу
+        // дешифрування та читання з файлу
         try (Reader fileReader = new FileReader(fileName);
              DecryptReader decryptReader = new DecryptReader(fileReader, key)) {
 

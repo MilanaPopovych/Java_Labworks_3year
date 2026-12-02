@@ -17,7 +17,7 @@ public class WordCounter {
         try (BufferedReader reader = new BufferedReader(new FileReader(filePath))) {
             String currentLine;
             while ((currentLine = reader.readLine()) != null) {
-                // Розбиваємо рядок за пробілами та розділовими знаками
+                // розбиття рядка
                 String[] words = currentLine.trim().split("\\s+");
                 int wordCount = (currentLine.trim().isEmpty()) ? 0 : words.length;
 
@@ -26,7 +26,6 @@ public class WordCounter {
                     maxLine = currentLine;
                 }
             }
-
             if (maxWordCount > 0) {
                 System.out.println("Рядок з максимальною кількістю слів (" + maxWordCount + " слів):");
                 System.out.println(maxLine);
