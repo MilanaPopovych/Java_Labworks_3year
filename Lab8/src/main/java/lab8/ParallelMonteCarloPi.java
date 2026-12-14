@@ -53,6 +53,11 @@ public class ParallelMonteCarloPi {
         System.out.printf(Locale.US, "THREADS %d%n", numThreads);
         System.out.printf(Locale.US, "ITERATIONS %,d%n", TOTAL_ITERATIONS);
         System.out.printf(Locale.US, "TIME %.2fms%n", elapsedMs);
+        System.out.printf(Locale.US, "ABSOLUTE ERROR %.8f%n", calculateAbsoluteError(pi));
+    }
+    // абсолютна похибка: |pi - pi_calc|
+    public static double calculateAbsoluteError(double piCalc) {
+        return Math.abs(Math.PI - piCalc);
     }
     private static class MonteCarloTask implements Callable<Long> {
         private final long iterations;
