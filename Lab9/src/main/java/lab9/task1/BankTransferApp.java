@@ -3,6 +3,7 @@ package lab9.task1;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
@@ -23,11 +24,39 @@ public class BankTransferApp {
         for (int i = 0; i < ACCOUNTS_COUNT; i++) {
             accounts.add(new Account(i, random.nextInt(MAX_INITIAL_BALANCE) + 100));
         }
-        // підрахунок загальної суми до переказів (Fork/Join, див. Bank.getTotalBalance)
+        // підрахунок загальної суми до переказів
         long initialTotal = bank.getTotalBalance(accounts);
         System.out.println("Загальна сума в банку до переказів: " + initialTotal);
 
-        // Етап 1: тисячі одночасних переказів через пул потоків ExecutorService
+        // 1. Одночасний переказ у THREADS_COUNT окремих потоках.
+        // усі потоки чекають на "стартовий сигнал", щоб перекази почалися одночасно
+        CountDownLatch startSignal = new CountDownLatch(1);
+        List<Thread> threads = new ArrayList<>(THREADS_COUNT);
+        for (int i = 0; i < THREADS_COUNT; i++) {
+            Thread thread = new Thread(() -> {
+                try {
+                    startSignal.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                Account from = accounts.get(random.nextInt(ACCOUNTS_COUNT));
+                Account to = accounts.get(random.nextInt(ACCOUNTS_COUNT));
+                int amount = random.nextInt(MAX_TRANSFER_AMOUNT) + 1;
+                bank.transfer(from, to, amount);
+            }, "Transfer-" + i);
+            threads.add(thread);
+            thread.start();
+        }
+        startSignal.countDown(); // старт усіх переказів
+        for (Thread thread : threads) {
+            thread.join(); // очікування завершення всіх переказів
+        }
+        long afterThreads = bank.getTotalBalance(accounts);
+        System.out.println("Threads: " + THREADS_COUNT + " потоків, сума після: " + afterThreads
+                + ", збігається: " + (initialTotal == afterThreads));
+
+        // 2. Ті самі перекази через пул потоків ExecutorService
         ExecutorService executor = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors() * 2);
         for (int i = 0; i < THREADS_COUNT; i++) {
             executor.submit(() -> {
@@ -42,15 +71,15 @@ public class BankTransferApp {
             System.err.println("Час очікування завершення потоків вичерпано!");
         }
         long afterExecutor = bank.getTotalBalance(accounts);
-        System.out.println("[ExecutorService] " + THREADS_COUNT + " переказів, сума після: " + afterExecutor
+        System.out.println("ExecutorService: " + THREADS_COUNT + " задач у пулі, сума після: " + afterExecutor
                 + ", збігається: " + (initialTotal == afterExecutor));
 
-        //Етап 2: перекази через фреймворк Fork/Join
+        // 3. Перекази через фреймворк Fork/Join
         try (ForkJoinPool forkJoinPool = new ForkJoinPool()) {
             long start = System.nanoTime();
             forkJoinPool.invoke(new TransferTask(bank, accounts, FORK_JOIN_TRANSFERS, MAX_TRANSFER_AMOUNT));
             long elapsedMs = (System.nanoTime() - start) / 1_000_000;
-            System.out.println("[Fork/Join] " + FORK_JOIN_TRANSFERS + " переказів за " + elapsedMs
+            System.out.println("Fork/Join: " + FORK_JOIN_TRANSFERS + " переказів за " + elapsedMs
                     + " мс (паралелізм пулу: " + forkJoinPool.getParallelism()
                     + ", вкрадених задач: " + forkJoinPool.getStealCount() + ")");
         }

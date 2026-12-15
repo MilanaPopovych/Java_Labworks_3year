@@ -30,9 +30,9 @@ public class ProducerConsumerApp {
             producer.setDaemon(true);
             producer.start();
         }
-        // 2. два потоки-перекладачі (демони)
+        // 2. два потоки-перекладачі (демони); нумерація продовжує номери виробників (№6, №7)
         for (int i = 1; i <= TRANSLATORS_COUNT; i++) {
-            final int threadNum = i;
+            final int threadNum = PRODUCERS_COUNT + i;
             Thread translator = new Thread(() -> {
                 try {
                     while (!Thread.currentThread().isInterrupted()) {
@@ -43,7 +43,7 @@ public class ProducerConsumerApp {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-            }, "Translator-" + i);
+            }, "Translator-" + threadNum);
             translator.setDaemon(true);
             translator.start();
         }

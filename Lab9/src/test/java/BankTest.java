@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Timeout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
@@ -15,6 +16,47 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BankTest {
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS) // гарантія відсутності deadlock
+    void testTransfersInThousandsOfThreadsPreserveTotalBalance() throws InterruptedException {
+        int accountsCount = 100;
+        int threadsCount = 5000;
+        Bank bank = new Bank();
+        List<Account> accounts = new ArrayList<>();
+        Random random = new Random(1);
+        for (int i = 0; i < accountsCount; i++) {
+            accounts.add(new Account(i, random.nextInt(5000) + 500));
+        }
+        long expectedTotal = bank.getTotalBalance(accounts);
+
+        CountDownLatch startSignal = new CountDownLatch(1);
+        List<Thread> threads = new ArrayList<>(threadsCount);
+        for (int i = 0; i < threadsCount; i++) {
+            Thread thread = new Thread(() -> {
+                try {
+                    startSignal.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                Account from = accounts.get(random.nextInt(accountsCount));
+                Account to = accounts.get(random.nextInt(accountsCount));
+                bank.transfer(from, to, random.nextInt(1000) + 1);
+            });
+            threads.add(thread);
+            thread.start();
+        }
+        startSignal.countDown();
+        for (Thread thread : threads) {
+            thread.join();
+        }
+
+        assertEquals(expectedTotal, bank.getTotalBalance(accounts), "Загальна сума коштів у банку змінилася!");
+        for (Account acc : accounts) {
+            assertTrue(acc.getBalance() >= 0, "Баланс рахунку " + acc.getId() + " став від'ємним!");
+        }
+    }
 
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS) // гарантія відсутності deadlock
