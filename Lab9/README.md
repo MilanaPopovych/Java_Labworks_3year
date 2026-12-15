@@ -12,36 +12,29 @@
 
 ### Постановка задачі
 
-У Java немає конструкції `atomic` для транзакцій, тому тіло методу `Bank.transfer()` потрібно реалізувати так, щоб воно коректно працювало в багатопотоковому середовищі:
-* під час переказу обидва рахунки мають бути заблоковані;
-* одночасні перекази не повинні призводити до взаємного блокування (*deadlock*);
-* сума на рахунку не може стати від'ємною.
+Реалізувати потокобезпечний метод `Bank.transfer(Account from, Account to, int amount)` так, щоб під час переказу обидва рахунки були заблоковані, не виникало *deadlock*, а баланс не ставав від'ємним. Перевірити збереження загальної суми в банку при одночасному запуску 5000 потоків.
 
-**Сценарій тестування:** створити 100 рахунків з випадковим балансом, підрахувати загальну суму, запустити в 5000 потоках одночасні перекази випадкових сум між випадковими рахунками, дочекатися їх завершення та переконатися, що загальна сума в банку не змінилася.
+### Архітектура та реалізація
 
-### Архітектура рішення
+* **`Account`:** кожен рахунок містить власний `ReentrantLock`. Методи зміни балансу (`withdraw`, `deposit`) та керування блокуванням мають package-private доступ, що захищає стан від змін в обхід `Bank.transfer()`.
 
-* **`Account`:** кожен рахунок має власний `ReentrantLock`. Блокування інкапсульоване: поле `lock` приватне, а методи `withdraw()`, `deposit()`, `lock()` і `unlock()` мають package-private доступ, тому змінити баланс в обхід `Bank.transfer()` неможливо. Метод `getBalance()` сам захоплює блокування, що робить читання балансу потокобезпечним.
-* **`Bank.transfer()`:** блокування рахунків захоплюються в **глобально фіксованому порядку**, а саме за зростанням `id`. Це усуває циклічне очікування, одну з чотирьох необхідних умов deadlock (умов Коффмана).
-* **Перевірка аргументів:** `null`-рахунок спричиняє `NullPointerException` (`Objects.requireNonNull`), сума `amount <= 0` спричиняє `IllegalArgumentException`, а переказ на той самий рахунок ігнорується, бо не змінює балансу.
-* **`Bank.getTotalBalance()`:** загальна сума обчислюється паралельно через `ForkJoinPool` (задача `TotalBalanceTask extends RecursiveTask<Long>`).
-* **`TransferTask extends RecursiveAction`:** великий обсяг переказів рекурсивно ділиться навпіл через `invokeAll()`, доки в підзадачі не залишиться не більше 100 переказів (`THRESHOLD = 100`).
+* **Уникнення *deadlock* (`Bank.java`):** блокування рахунків завжди захоплюються у фіксованому порядку — за зростанням `id`. Перевірка достатності коштів і переказ виконуються атомарно під обома блокуваннями.
 
-### Ключові фрагменти реалізації
+* **Паралельне виконання:**
 
-**1. Потокобезпечний переказ з упорядкованим захопленням блокувань (`Bank.java`):**
+  * Одночасний запуск 5000 потоків синхронізовано через `CountDownLatch`.
+
+  * Додатково реалізовано виконання через фіксований пул потоків (`Executors.newFixedThreadPool`) та фреймворк Fork/Join (`TransferTask extends RecursiveAction` для розподілу переказів і `TotalBalanceTask extends RecursiveTask<Long>` для підрахунку загального балансу).
+
+**Ключовий фрагмент (`Bank.java`):**
 
 ```java
 public void transfer(Account from, Account to, int amount) {
-    Objects.requireNonNull(from, "Рахунок відправника не може бути null");
-    Objects.requireNonNull(to, "Рахунок отримувача не може бути null");
-    if (amount <= 0) {
-        throw new IllegalArgumentException("Сума переказу має бути додатною: " + amount);
-    }
-    if (from.getId() == to.getId()) {
-        return;
-    }
-    // захоплення блокувань у порядку зростання ID для уникнення deadlock
+    Objects.requireNonNull(from);
+    Objects.requireNonNull(to);
+    if (amount <= 0) throw new IllegalArgumentException("Сума має бути додатною");
+    if (from.getId() == to.getId()) return;
+
     Account first = from.getId() < to.getId() ? from : to;
     Account second = from.getId() < to.getId() ? to : from;
 
@@ -62,84 +55,7 @@ public void transfer(Account from, Account to, int amount) {
 }
 ```
 
-Перевірка `from.getBalance() >= amount` та сам переказ виконуються під обома блокуваннями, тому між перевіркою і списанням інший потік не може змінити баланс (немає стану гонитви типу *check-then-act*).
-
-**2. Одночасний запуск 5000 потоків (`BankTransferApp.java`):**
-Щоб перекази справді стартували одночасно, кожен потік спочатку чекає на спільний `CountDownLatch`, який головний потік відкриває лише після запуску всіх потоків:
-
-```java
-CountDownLatch startSignal = new CountDownLatch(1);
-List<Thread> threads = new ArrayList<>(THREADS_COUNT);
-for (int i = 0; i < THREADS_COUNT; i++) {
-    Thread thread = new Thread(() -> {
-        try {
-            startSignal.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return;
-        }
-        Account from = accounts.get(random.nextInt(ACCOUNTS_COUNT));
-        Account to = accounts.get(random.nextInt(ACCOUNTS_COUNT));
-        int amount = random.nextInt(MAX_TRANSFER_AMOUNT) + 1;
-        bank.transfer(from, to, amount);
-    }, "Transfer-" + i);
-    threads.add(thread);
-    thread.start();
-}
-startSignal.countDown(); // старт усіх переказів
-for (Thread thread : threads) {
-    thread.join();       // очікування завершення всіх переказів
-}
-```
-
-Для порівняння ті самі 5000 переказів виконуються також як задачі фіксованого пулу `Executors.newFixedThreadPool(2 * availableProcessors())` із завершенням через `shutdown()` + `awaitTermination()`.
-
-**3. Паралельний підрахунок загальної суми через Fork/Join (`TotalBalanceTask.java`):**
-
-```java
-@Override
-protected Long compute() {
-    if (end - start <= THRESHOLD) {
-        long sum = 0;
-        for (int i = start; i < end; i++) {
-            sum += accounts.get(i).getBalance();
-        }
-        return sum;
-    }
-    int mid = (start + end) >>> 1;
-    TotalBalanceTask left = new TotalBalanceTask(accounts, start, mid);
-    TotalBalanceTask right = new TotalBalanceTask(accounts, mid, end);
-    left.fork();
-    long rightSum = right.compute();
-    return left.join() + rightSum;
-}
-```
-
-**4. Рекурсивний поділ переказів (`TransferTask.java`):**
-
-```java
-@Override
-protected void compute() {
-    if (transfersCount <= THRESHOLD) {
-        ThreadLocalRandom random = ThreadLocalRandom.current();
-        for (int i = 0; i < transfersCount; i++) {
-            Account from = accounts.get(random.nextInt(accounts.size()));
-            Account to = accounts.get(random.nextInt(accounts.size()));
-            bank.transfer(from, to, random.nextInt(maxAmount) + 1);
-        }
-        return;
-    }
-    int half = transfersCount / 2;
-    invokeAll(
-            new TransferTask(bank, accounts, half, maxAmount),
-            new TransferTask(bank, accounts, transfersCount - half, maxAmount)
-    );
-}
-```
-
-`ThreadLocalRandom` усуває конкуренцію потоків за спільний генератор випадкових чисел.
-
-### Результати виконання
+### Результати виконання та тестування
 
 ```text
 Загальна сума в банку до переказів: 509610
@@ -150,73 +66,31 @@ Fork/Join: 100000 переказів за 40 мс (паралелізм пулу
 Суми збігаються: true
 ```
 
-Сума грошей у банку до і після переказів збігається на всіх трьох етапах (окремі потоки, пул потоків, Fork/Join), а програма завершується без зависань, отже deadlock не виникає.
-
-Показник **«вкрадених задач»** (`ForkJoinPool.getStealCount()`) показує, скільки разів вільний потік забрав задачу з черги іншого потоку (*work-stealing*). Близько 2000 підзадач (1024 листкові) розподілилися між 16 потоками всього за кілька десятків крадіжок: крадуть з «хвоста» черги, тобто найбільші, найстаріші задачі, після чого потік довго ділить і виконує їх самостійно.
-
-### Тестування (`BankTest.java`, JUnit 5)
-
-| Тест | Об'єкт перевірки |
-| :--- | :--- |
-| `testTransfersInThousandsOfThreadsPreserveTotalBalance` | 5000 окремих потоків, сума не змінилася, баланси ≥ 0, таймаут 30 с (відсутність deadlock) |
-| `testConcurrentTransfersPreserveTotalBalance` | 10 000 переказів у пулі з 16 потоків, сума не змінилася, баланси ≥ 0 |
-| `testForkJoinTransfersPreserveTotalBalance` | 50 000 переказів через `ForkJoinPool`, паралельна сума збігається з послідовною |
-| `testTotalBalanceOfEmptyList` | сума порожнього списку рахунків дорівнює 0 |
-| `testTransferRejectsNullAccounts` | `null`-рахунок спричиняє `NullPointerException` |
-| `testTransferRejectsNonPositiveAmount` | сума ≤ 0 спричиняє `IllegalArgumentException`, баланси не змінюються |
-
----
+Модульні тести (`BankTest.java`, JUnit 5) підтверджують відсутність взаємних блокувань, збереження інваріанта загальної суми та коректну обробку некоректних аргументів (`null` або сума $\le 0$).
 
 ## Task 2. Producer-consumer task
 
 ### Постановка задачі
 
-Реалізувати потокобезпечний кільцевий буфер і конвеєр з двох буферів:
-1. П'ять потоків генерують у перший буфер рядки формату «Потік № … згенерував повідомлення …».
-2. Два інші потоки перекладають рядки з першого буфера в другий у форматі «Потік № … переклав повідомлення …».
-3. Основний потік вичитує та друкує 100 повідомлень із другого буфера.
+Реалізувати потокобезпечний кільцевий буфер і конвеєр з двох буферів: 5 потоків-демонів генерують повідомлення у перший буфер, 2 потоки-демони перекладають їх у другий, а головний потік вичитує 100 повідомлень із другого буфера.
 
-Потоки з пунктів 1–2 мають бути **демонами**, інакше програма не завершиться. Якщо буфер порожній, потік, що читає, чекає на появу даних; якщо буфер повний, потік, що пише, чекає на вільне місце.
+### Архітектура та реалізація
 
-### Архітектура рішення
+* **`RingBuffer<T>`:** реалізований як замкнений однозв'язний список із `capacity + 1` вузлів та вказівниками `head` (читання) і `tail` (запис). Умова `head == tail` позначає порожній буфер, `tail.next == head` — повний.
 
-* **Кільцевий буфер як зв'язний список:** `RingBuffer<T>` складається з вузлів `Node<T>`, останній з яких посилається на перший. Роль головного та кінцевого індексів виконують вказівники `head` (читання) і `tail` (запис); перехід `node.next` за межу списку автоматично повертає на перший вузол.
-* **Розрізнення порожнього та повного буфера:** кільце містить `capacity + 1` вузол. Умова `head == tail` означає порожній буфер, а `tail.next == head` повний.
-* **Синхронізація на умовних змінних:** один `ReentrantLock` і дві умови `Condition`: `notEmpty` (на ній чекають читачі) та `notFull` (на ній чекають записувачі). Очікування виконується в циклі `while`, що захищає від хибних пробуджень (*spurious wakeups*).
-* **Нумерація потоків:** виробники мають номери №1–№5, перекладачі №6–№7 (`PRODUCERS_COUNT + i`), тому кожен номер у виводі однозначно відповідає одному потоку.
+* **Синхронізація:** використовується `ReentrantLock` та дві умовні змінні `Condition` (`notEmpty` і `notFull`). Очікування відбувається в циклі `while` для захисту від хибних пробуджень.
 
-### Ключові фрагменти реалізації
+* **Потоки-демони (`ProducerConsumerApp.java`):** потоки-виробники (№1–5) та перекладачі (№6–7) позначені як `setDaemon(true)`, що забезпечує автоматичне завершення JVM після зчитування 100 повідомлень головним потоком.
 
-**1. Побудова кільця (`RingBuffer.java`):**
-
-```java
-public RingBuffer(int capacity) {
-    if (capacity <= 0) {
-        throw new IllegalArgumentException("Місткість буфера має бути більшою за 0");
-    }
-    Node<T> first = new Node<>();
-    Node<T> current = first;
-    for (int i = 0; i < capacity; i++) {
-        current.next = new Node<>();
-        current = current.next;
-    }
-    current.next = first; // замикаємо список у кільце
-    this.head = first;
-    this.tail = first;
-}
-```
-
-**2. Запис і читання з очікуванням на умовних змінних:**
+**Ключовий фрагмент (`RingBuffer.java`):**
 
 ```java
 public void put(T item) throws InterruptedException {
     lock.lock();
     try {
-        while (tail.next == head) {   // буфер повний
-            notFull.await();
-        }
+        while (tail.next == head) notFull.await();
         tail.value = item;
-        tail = tail.next;             // зсув кінцевого індексу по кільцю
+        tail = tail.next;
         notEmpty.signal();
     } finally {
         lock.unlock();
@@ -226,12 +100,10 @@ public void put(T item) throws InterruptedException {
 public T take() throws InterruptedException {
     lock.lock();
     try {
-        while (head == tail) {        // буфер порожній
-            notEmpty.await();
-        }
+        while (head == tail) notEmpty.await();
         T item = head.value;
         head.value = null;
-        head = head.next;             // зсув головного індексу по кільцю
+        head = head.next;
         notFull.signal();
         return item;
     } finally {
@@ -240,30 +112,7 @@ public T take() throws InterruptedException {
 }
 ```
 
-**3. Потоки-демони конвеєра (`ProducerConsumerApp.java`):**
-
-```java
-for (int i = 1; i <= TRANSLATORS_COUNT; i++) {
-    final int threadNum = PRODUCERS_COUNT + i;
-    Thread translator = new Thread(() -> {
-        try {
-            while (!Thread.currentThread().isInterrupted()) {
-                String rawMsg = firstBuffer.take();
-                String translatedMsg = "Потік №" + threadNum + " переклав повідомлення [" + rawMsg + "]";
-                secondBuffer.put(translatedMsg);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }, "Translator-" + threadNum);
-    translator.setDaemon(true);
-    translator.start();
-}
-```
-
-Потоки-виробники створюються аналогічно, з `setDaemon(true)`. Головний потік виконує 100 викликів `secondBuffer.take()` і завершується, а JVM завершує роботу, оскільки решта потоків є демонами.
-
-### Результати виконання
+### Результати виконання та тестування
 
 ```text
 1. Потік №6 переклав повідомлення [Потік №3 згенерував повідомлення #2]
@@ -369,22 +218,8 @@ for (int i = 1; i <= TRANSLATORS_COUNT; i++) {
 Усі 100 повідомлень успішно оброблено. Завершення роботи програми.
 ```
 
-Повідомлення надходять не строго за номерами (наприклад, 98 раніше за 96), що підтверджує паралельну роботу виробників і перекладачів. В обробці беруть участь обидва перекладачі, а програма завершується одразу після 100-го повідомлення.
-
-### Тестування (`RingBufferTest.java`, JUnit 5)
-
-| Тест | Об'єкт перевірки |
-| :--- | :--- |
-| `testRingWrapAroundAndBlocking` | порядок FIFO, перехід індексів по кільцю, блокування запису в повний буфер (стан потоку `WAITING`) та його розблокування після `take()` |
-| `testMultiThreadedProducerConsumerPipeline` | конвеєр 5 виробників -> 2 перекладачі -> 100 унікальних повідомлень без втрат і дублікатів |
-
-Усі 8 тестів модуля (`mvn test`) проходять успішно.
-
----
+Тести (`RingBufferTest.java`) підтверджують коректність принципу FIFO, блокування при заповненні буфера та передачу 100 повідомлень без втрат і дублікатів. Усі 8 тестів модуля проходять успішно.
 
 ## Висновки
 
-1. Для атомарної операції над кількома спільними ресурсами (переказ між двома рахунками) достатньо блокувань `ReentrantLock` на кожен ресурс, а deadlock надійно усувається захопленням блокувань у глобально фіксованому порядку (за `id` рахунку). Інкапсуляція блокування всередині класу `Account` унеможливлює небезпечні зміни стану в обхід `Bank.transfer()`.
-2. Інваріант «сума грошей у банку не змінюється» зберігся при одночасному виконанні 5000 потоків, 5000 задач у пулі `ExecutorService` та 100 000 переказів у `ForkJoinPool`, що підтверджує коректність синхронізації. Пул потоків при цьому повторно використовує обмежену кількість потоків і позбавляє від витрат на створення тисяч окремих потоків.
-3. Фреймворк `ForkJoin` (`RecursiveTask`, `RecursiveAction`) зручно застосовувати для задач рекурсивного поділу даних; механізм *work-stealing* рівномірно завантажує всі потоки пулу невеликою кількістю крадіжок великих підзадач.
-4. Умовні змінні `Condition` дозволяють потокам ефективно чекати на виконання умови (буфер не порожній / не повний), не витрачаючи процесорний час на активне очікування; дві окремі умови на одному блокуванні дають змогу будити лише ті потоки, яким це потрібно. Потоки-демони забезпечують коректне завершення програми, коли основний потік виконав свою роботу.
+В ході лабораторної роботи було розроблено потокобезпечну систему банківських переказів та конвеєр обробки повідомлень на базі кільцевого буфера. Захоплення блокувань `ReentrantLock` у фіксованому порядку за `id` рахунку дало змогу уникнути *deadlock* і зберегти загальний баланс, а `ExecutorService` та `ForkJoin` забезпечили ефективний розподіл паралельних задач. Використання умовних змінних `Condition` у кільцевому буфері та потоків-демонів дозволило реалізувати синхронізовану взаємодію виробників і споживачів із коректним завершенням програми.
