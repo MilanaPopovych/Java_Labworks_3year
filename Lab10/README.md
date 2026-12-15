@@ -125,7 +125,9 @@ logger.addHandler(file);
 
 <img width="700" height=auto alt="lab10_task1_log_snippet" src="https://github.com/user-attachments/assets/6df50f64-1c89-46d2-bb6a-8503f5e47e57" />
 
-Тести LoggingConfiguratorTest.java (3 тести) та ShapesTest.java (9 тестів) перевіряють фільтрацію рівнів, успадкування конфігурації реєстраторів, запис стектрейсів та роботу MVC-компонентів.
+Порівняння виводу показує, що не всі повідомлення доходять до пункту призначення. Метод `demonstrateLevels()` надіслав 7 повідомлень, по одному на кожен рівень. До консолі дійшли лише 2 (WARNING і SEVERE), бо `ConsoleHandler` пропускає рівні від WARNING. У файл потрапили 5 (від FINE до SEVERE). FINEST і FINER не дійшли нікуди: їх відкинув сам реєстратор lab10 з рівнем FINE ще до передачі обробникам. З тієї ж причини ніде немає повідомлень про генерацію фігур рівня FINER, а дії користувача рівнів FINE та INFO є лише у файлі. <br>
+
+Тести `LoggingConfiguratorTest.java` (3 тести) та ShapesTest.java (9 тестів) перевіряють фільтрацію рівнів, успадкування конфігурації реєстраторів, запис стектрейсів та роботу MVC-компонентів.
 
 <img width="700" height=auto alt="image" src="https://github.com/user-attachments/assets/dc2b88fe-0ef4-495b-b3e6-37dd6cd411f0" />
 
