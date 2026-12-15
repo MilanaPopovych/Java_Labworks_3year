@@ -13,21 +13,16 @@
 
 ### Постановка задачі
 
-Написати консольний додаток, який створює змінну типу `String` і змінює її значення через рефлексію (доступ до закритого поля `value` класу `String`). Рядок створюється двома способами: як строковий літерал і як рядок, введений з клавіатури. Значення для заміни задається програмно або вводиться з клавіатури. Рядок виводиться до зміни і після.
+Розробити консольний додаток, який створює змінну типу `String` двома способами (як строковий літерал та введений з клавіатури), змінює її значення через рефлексію (доступ до закритого поля `value`) на програмно задане або введене значення та виводить рядок до і після зміни.
 
 ### Архітектура та реалізація
 
-* **`StringModifier`:** отримує поле `value` через `String.class.getDeclaredField("value")` і відкриває доступ до нього методом `setAccessible(true)`. Масив `value` копіюється з рядка-замінника в цільовий рядок, тому об'єкт лишається тим самим, а змінюється лише його вміст.
+* **`StringModifier`:** отримує поле `value` через `getDeclaredField("value")` та відкриває доступ методом `setAccessible(true)`. Вміст масиву `value` копіюється з рядка-замінника в цільовий рядок без зміни посилання на об'єкт.
+* **Сумісність версій Java:** підтримується як `char[]` (до Java 8), так і `byte[]` з полем `coder` (з Java 9). Після зміни скидаються поля `hash` та `hashIsZero` для коректного перерахунку `hashCode()`.
+* **Доступ до `java.base`:** з Java 16 для рефлексії над `java.lang` потрібна опція JVM `--add-opens java.base/java.lang=ALL-UNNAMED`, про що програма повідомляє при перехопленні `InaccessibleObjectException`.
+* **`StringReflectionApp`:** демонструє зміну інтернованого літерала `"Hello, Java!"` (зміна відображається в усіх посиланнях з String pool) та рядка, введеного з клавіатури.
 
-* **Тип поля `value`:** до Java 8 включно поле має тип `char[]`, а з Java 9 (Compact Strings) - `byte[]` разом із полем `coder` (кодування LATIN1 або UTF16). Клас працює з обома варіантами: копіює `value` і `coder`, а також скидає кешований хеш (`hash`, `hashIsZero`), щоб `hashCode()` після зміни повертав правильне значення.
-
-* **Доступ до модуля `java.base`:** з Java 16 пакет `java.lang` закритий для глибокої рефлексії, тому програма запускається з опцією JVM `--add-opens java.base/java.lang=ALL-UNNAMED`. Без неї `setAccessible` кидає `InaccessibleObjectException`, і програма виводить підказку про потрібну опцію.
-
-* **`StringReflectionApp`:**
-  * Спосіб 1 - літерал `"Hello, Java!"` змінюється на програмно задане значення. Оскільки літерали інтерновані (String pool), інший такий самий літерал у програмі також отримує нове значення.
-  * Спосіб 2 - рядок і значення для заміни вводяться з клавіатури (порожнє значення для заміни означає значення за замовчуванням). Зміна видна і через друге посилання на той самий об'єкт.
-
-**Ключовий фрагмент реалізації (StringModifier.java):**
+**Ключовий фрагмент реалізації (`StringModifier.java`):**
 
 ```java
 public static void modify(String target, String replacement) {
@@ -38,18 +33,17 @@ public static void modify(String target, String replacement) {
     }
     try {
         Field valueField = accessibleField("value");
-        Object replacementValue = valueField.get(replacement);
-        valueField.set(target, copyArray(replacementValue));
+        valueField.set(target, copyArray(valueField.get(replacement)));
 
-        Field coderField = accessibleFieldOrNull("coder"); // з'явилось у Java 9
+        Field coderField = accessibleFieldOrNull("coder");
         if (coderField != null) {
             coderField.setByte(target, coderField.getByte(replacement));
         }
         Field hashField = accessibleFieldOrNull("hash");
         if (hashField != null) {
-            hashField.setInt(target, 0); // хеш буде обчислено заново
+            hashField.setInt(target, 0);
         }
-        Field hashIsZeroField = accessibleFieldOrNull("hashIsZero"); // з'явилось у Java 13
+        Field hashIsZeroField = accessibleFieldOrNull("hashIsZero");
         if (hashIsZeroField != null) {
             hashIsZeroField.setBoolean(target, false);
         }
@@ -80,40 +74,27 @@ public static void modify(String target, String replacement) {
 Через інше посилання на той самий об'єкт: Java Reflection
 ```
 
-Запуск без опції `--add-opens`:
-
-```text
-До зміни: Hello, Java!
-Помилка: Немає доступу до полів String. Запустіть JVM з опцією: --add-opens java.base/java.lang=ALL-UNNAMED
-```
-
-Модульні тести (`StringModifierTest.java`, 9 тестів) перевіряють зміну літерала і рядка, створеного під час виконання, вплив на String pool, заміну латиниці на кирилицю і навпаки (зміна `coder`), перерахунок `hashCode()`, незалежність масиву від рядка-замінника та обробку `null`-аргументів.
+Модульні тести (`StringModifierTest.java`, 9 тестів) підтверджують коректну зміну літералів і динамічних рядків, вплив на String pool, зміну кодування (`coder`), перерахунок `hashCode()` та обробку винятків.
 
 ## Task 2. Робота з системою логування
 
 ### Постановка задачі
 
-Додати до програми із завдання 5.2 (система керування фігурами зі збереженням у файл) систему логування для фіксації ходу виконання програми та виведення повідомлень про помилки в консоль, а також вивід повідомлень у текстовий файл. Продемонструвати, що з урахуванням рівня реєстратора і способу виведення не всі повідомлення доходять до місця призначення.
+Додати до програми керування фігурами (завдання 5.2) систему логування для фіксації ходу виконання, виведення помилок у консоль і запису повідомлень у текстовий файл. Продемонструвати фільтрацію повідомлень залежно від рівня реєстратора та обробника.
 
 ### Архітектура та реалізація
 
-* **Структура MVC:** модель (`Shape`, `Rectangle`, `Triangle`, `Circle`, `ShapeColor`, `ShapeRepository`), представлення (інтерфейс `ShapeView` та реалізація `ConsoleShapeView`), контролер (`ShapeController`). Робота з файлами винесена в окремий клас `FileManager`, який передається в контролер через конструктор. Модель не містить тексту для користувача: опис фігур, назви кольорів і повідомлення формує представлення.
-
-* **`LoggingConfigurator`:** налаштовує `java.util.logging` для реєстратора `lab10`. Усі класи програми використовують реєстратори з іменами своїх класів (`lab10.task2.file.FileManager` тощо), тому успадковують його рівень та обробники.
-
-* **Два рівні фільтрації:**
+* **Архітектура MVC:** модель (`Shape`, `Rectangle`, `Triangle`, `Circle`, `ShapeColor`, `ShapeRepository`), представлення (`ShapeView`, `ConsoleShapeView`), контролер (`ShapeController`) та окремий менеджер файлів (`FileManager`).
+* **`LoggingConfigurator`:** налаштовує `java.util.logging` для кореневого реєстратора пакету `lab10` (рівень `FINE`). Дочірні реєстратори класів успадковують ці налаштування.
+* **Дворівнева фільтрація:**
 
 | Рівень | Реєстратор `lab10` (FINE) | `ConsoleHandler` (WARNING) | `FileHandler` (FINE) |
 |---|---|---|---|
 | FINEST, FINER | відкидаються | - | - |
-| FINE, CONFIG, INFO | пропускаються | не виводяться | записуються у файл |
+| FINE, CONFIG, INFO | пропускаються | ігноруються | записуються у файл |
 | WARNING, SEVERE | пропускаються | виводяться в консоль | записуються у файл |
 
-* **Що логується:** запуск і завершення програми, обрані команди меню (FINE), збереження і завантаження фігур (INFO), некоректне введення (WARNING), помилки роботи з файлами разом зі стеком виклику (SEVERE). Генерація кожної фігури логується на рівні FINER, тому ці повідомлення відкидаються реєстратором і не потрапляють нікуди.
-
-* **Демонстрація:** при старті `LoggingConfigurator.demonstrateLevels()` надсилає по одному повідомленню кожного рівня - у консолі з'являються лише WARNING і SEVERE, у файлі - усе від FINE.
-
-* Лог-файл `logs/lab10-shapes.log` записується в кодуванні UTF-8 у режимі дописування. Формат рядка задає власний `Formatter`: час, рівень, ім'я реєстратора, повідомлення.
+* **Логування подій:** генерація кожної фігури логується на рівні `FINER` (відкидається реєстратором), дії користувача і файлові операції - на рівнях `FINE`/`INFO` (лише у файл `logs/lab10-shapes.log` у UTF-8), помилки введення та винятки - на рівнях `WARNING`/`SEVERE` (у консоль і файл). При старті метод `demonstrateLevels()` надсилає тестові повідомлення всіх рівнів.
 
 **Ключовий фрагмент (`LoggingConfigurator.java`):**
 
@@ -121,16 +102,16 @@ public static void modify(String target, String replacement) {
 Logger logger = Logger.getLogger(ROOT_LOGGER_NAME);
 reset(logger);
 logger.setLevel(loggerLevel);
-logger.setUseParentHandlers(false); // не дублювати повідомлення через обробник кореневого реєстратора
+logger.setUseParentHandlers(false);
 
 Formatter formatter = new LineFormatter();
 
-ConsoleHandler console = new ConsoleHandler(); // пише в System.err
+ConsoleHandler console = new ConsoleHandler();
 console.setLevel(consoleLevel);
 console.setFormatter(formatter);
 logger.addHandler(console);
 
-FileHandler file = new FileHandler(logFile.toString(), true); // true - дописувати у файл
+FileHandler file = new FileHandler(logFile.toString(), true);
 file.setEncoding(StandardCharsets.UTF_8.name());
 file.setLevel(fileLevel);
 file.setFormatter(formatter);
@@ -139,7 +120,7 @@ logger.addHandler(file);
 
 ### Результати виконання та тестування
 
-Вивід у консоль (меню пропущено; введено команди `9`, `5 shapes.dat`, `6 nope.dat`, `0`):
+Вивід у консоль (команди `9`, `5 shapes.dat`, `6 nope.dat`, `0`):
 
 ```text
 Рівні логування: реєстратор = FINE, консоль = WARNING, файл = FINE
@@ -160,7 +141,7 @@ java.io.FileNotFoundException: nope.dat (The system cannot find the file specifi
 Оберіть команду: До побачення!
 ```
 
-Вміст файлу `logs/lab10-shapes.log` за той самий запуск (рядки стеку виклику пропущено):
+Вміст `logs/lab10-shapes.log` (фрагмент):
 
 ```text
 2026-12-15 05:14:43.265 [CONFIG] lab10 - Логування налаштовано: реєстратор=FINE, консоль=WARNING, файл=FINE (...\logs\lab10-shapes.log)
@@ -169,45 +150,31 @@ java.io.FileNotFoundException: nope.dat (The system cannot find the file specifi
 2026-12-15 05:14:43.293 [INFO] lab10 - INFO: інформаційне повідомлення (лише у файл)
 2026-12-15 05:14:43.295 [WARNING] lab10 - WARNING: попередження (у файл і в консоль)
 2026-12-15 05:14:43.295 [SEVERE] lab10 - SEVERE: помилка (у файл і в консоль)
-2026-12-15 05:14:43.304 [FINE] lab10.task2.model.ShapeRepository - Згенеровано випадкових фігур: 12
-2026-12-15 05:14:43.307 [FINE] lab10.task2.model.ShapeRepository - Сховище створено, кількість фігур: 12
 2026-12-15 05:14:43.322 [INFO] lab10.task2.controller.ShapeController - Програму керування фігурами запущено
 2026-12-15 05:14:43.323 [FINE] lab10.task2.controller.ShapeController - Обрано команду: 9
 2026-12-15 05:14:43.323 [WARNING] lab10.task2.controller.ShapeController - Некоректна команда меню: '9'
-2026-12-15 05:14:43.323 [FINE] lab10.task2.controller.ShapeController - Обрано команду: 5
-2026-12-15 05:14:43.323 [FINE] lab10.task2.file.FileManager - Початок збереження у файл: shapes.dat
 2026-12-15 05:14:43.357 [INFO] lab10.task2.file.FileManager - Збережено 12 фігур у файл: shapes.dat
-2026-12-15 05:14:43.357 [FINE] lab10.task2.controller.ShapeController - Обрано команду: 6
-2026-12-15 05:14:43.357 [FINE] lab10.task2.file.FileManager - Початок зчитування з файлу: nope.dat
 2026-12-15 05:14:43.357 [SEVERE] lab10.task2.file.FileManager - Помилка при зчитуванні з файлу: nope.dat
 java.io.FileNotFoundException: nope.dat (The system cannot find the file specified)
-2026-12-15 05:14:43.357 [FINE] lab10.task2.controller.ShapeController - Обрано команду: 0
 2026-12-15 05:14:43.357 [INFO] lab10.task2.controller.ShapeController - Програму керування фігурами завершено
 ```
 
-У файлі відсутні повідомлення FINEST і FINER (зокрема "Згенеровано фігуру #..."), а в консолі - повідомлення FINE, CONFIG та INFO.
-
-Модульні тести `LoggingConfiguratorTest.java` (3 тести) перевіряють фільтрацію за рівнем реєстратора і обробників, успадкування налаштувань дочірніми реєстраторами та запис стеку виклику для помилок. `ShapesTest.java` (9 тестів) перевіряє обчислення площ, сортування (повертає копію і не змінює модель), пошук, збереження і зчитування файлу, обробку відсутнього або некоректного файлу, команди меню та роботу контролера з підміненим `FileManager`.
+Тести `LoggingConfiguratorTest.java` (3 тести) та `ShapesTest.java` (9 тестів) перевіряють фільтрацію рівнів, успадкування конфігурації реєстраторів, запис стектрейсів та роботу MVC-компонентів.
 
 ## Task 3. Робота з інтернаціоналізацією
 
 ### Постановка задачі
 
-До програми із завдання 10.2 додати в меню пункт "Вибір мови" для відображення інтерфейсу іншими мовами. Використати клас `ResourceBundle`, а файли з даними для різних мов розмістити в папці `resources/location`.
+Додати до програми із завдання 10.2 пункт меню "Вибір мови" для перемикання мови інтерфейсу за допомогою `ResourceBundle` та файлів ресурсів у папці `resources/location`.
 
 ### Архітектура та реалізація
 
-* **Файли ресурсів (`src/main/resources/location`):** `messages.properties` (базовий, англійська), `messages_uk.properties`, `messages_en.properties`, `messages_de.properties`. У кожному файлі однаковий набір ключів: пункти меню, підказки, повідомлення про помилки, шаблони опису фігур (`shape.rectangle`, ...), назви кольорів (`color.RED`, ...), рядки статистики площ (`area.Rectangle`, ...).
+* **Файли ресурсів (`src/main/resources/location`):** `messages.properties` (базовий, en), `messages_uk.properties`, `messages_en.properties`, `messages_de.properties` з єдиним набором ключів для меню, повідомлень, назв кольорів і шаблонів опису фігур.
+* **`Messages`:** завантажує бандл через `ResourceBundle.getBundle("location.messages", locale, NO_FALLBACK)` (за відсутності мови використовується базовий файл замість локалі ОС) і форматує рядки через `MessageFormat`.
+* **`LocalizedShapeView`:** реалізує `ShapeView`, отримує всі тексти з `Messages`, форматує числа відповідно до локалі та надає меню вибору мови.
+* **`LocalizedShapeController`:** наслідує `ShapeController` і додає обробку пункту `8` ("Вибір мови") без дублювання бізнес-логіки.
 
-* **`Messages`:** завантажує набір ресурсів через `ResourceBundle.getBundle("location.messages", locale, control)`. Використовується `Control.getNoFallbackControl`, щоб за відсутності файлу для мови підставлявся базовий `messages.properties`, а не мова операційної системи. Рядки з аргументами форматуються через `MessageFormat`.
-
-* **`LocalizedShapeView`:** реалізує той самий інтерфейс `ShapeView`, що й `ConsoleShapeView`, але бере всі тексти з `Messages`. Числа форматуються відповідно до мови (`7,07` для uk/de, `7.07` для en). Метод `chooseLanguage()` показує список мов (назва мови її ж мовою, поточна позначена `*`).
-
-* **`LocalizedShapeController`:** розширює `ShapeController` з 10.2 і додає лише команду `8` - "Вибір мови". Решта команд меню успадковується без змін.
-
-* Сортування за кольором виконується в моделі за порядком `ShapeColor`, тому результат однаковий для будь-якої мови інтерфейсу.
-
-**Ключовий фрагмент (Messages.java, LocalizedShapeController.java):**
+**Ключовий фрагмент (`Messages.java`, `LocalizedShapeController.java`):**
 
 ```java
 public static ResourceBundle loadBundle(Locale locale) {
@@ -239,20 +206,9 @@ protected boolean handleCommand(String choice) {
 
 ### Результати виконання та тестування
 
-Введено команди: 8 -> 2 (English), 4, 8 -> 3 (Deutsch), 2, 0 (повтори меню пропущено):
+Приклад перемикання мов (8 -> 2 English, 4, 8 -> 3 Deutsch, 2, 0):
 
 ```text
-[****** МЕНЮ ******]
-1. Показати поточні фігури
-2. Обчислити сумарні площі
-3. Сортувати за площею
-4. Сортувати за кольором
-5. Зберегти фігури у файл
-6. Завантажити фігури з файлу
-7. Пошук фігур за мінімальною площею
-8. Вибір мови
-0. Вихід
-Оберіть команду: 
 --- Вибір мови ---
 1. Українська (uk) *
 2. English (en)
@@ -266,18 +222,7 @@ protected boolean handleCommand(String choice) {
 Choose a command: 
 Sorted by colour (Comparator):
  1. Triangle: colour [Red], area 4.00, base 4.00, height 2.00
- 2. Triangle: colour [Red], area 17.50, base 7.00, height 5.00
- 3. Triangle: colour [Blue], area 56.00, base 14.00, height 8.00
- 4. Triangle: colour [Blue], area 4.00, base 8.00, height 1.00
- 5. Rectangle: colour [Blue], area 6.00, width 3.00, height 2.00
- 6. Triangle: colour [Green], area 7.00, base 7.00, height 2.00
- 7. Triangle: colour [Green], area 1.50, base 1.00, height 3.00
- 8. Rectangle: colour [Yellow], area 180.00, width 15.00, height 12.00
- 9. Rectangle: colour [Yellow], area 60.00, width 5.00, height 12.00
-10. Triangle: colour [White], area 3.00, base 3.00, height 2.00
-11. Circle: colour [White], area 153.94, radius 7.00
-12. Rectangle: colour [White], area 14.00, width 1.00, height 14.00
-
+...
 Choose a command: 
 --- Choose language ---
 1. Українська (uk)
@@ -297,12 +242,11 @@ Gesamtfläche der Kreise: 153,94
 Gesamtfläche aller Formen: 506,94
 
 Befehl wählen: 
-
 Auf Wiedersehen!
 ```
 
-Модульні тести (InternationalizationTest.java, 12 тестів) перевіряють, що для кожної мови існує окремий файл у папці `location` з тим самим набором ключів, що й базовий, переклад пунктів меню, перехід до базового файлу для непідтримуваної мови незалежно від мови системи, локалізацію опису фігур і формату чисел, перемикання мови через пункт меню, збереження поточної мови при некоректному виборі, незалежність порядку сортування від мови та введення числа з комою. Усі 33 тести модуля проходять успішно.
+Модульні тести (`InternationalizationTest.java`, 12 тестів) перевіряють наявність і повноту ключів у всіх `.properties` файлах, fallback-поведінку, локалізацію чисел і описів фігур, перемикання мов у меню та незалежність сортування від мови. Усі 33 тести проекту успішно пройдені.
 
 ## Висновки
 
-В ході лабораторної роботи було розроблено три консольні програми. За допомогою рефлексії отримано доступ до закритого поля `value` класу `String` і змінено вміст "незмінного" рядка, причому з'ясовано, що з Java 9 поле має тип `byte[]`, а з Java 16 для такого доступу потрібно відкрити пакет `java.lang` опцією `--add-opens`. Для програми керування фігурами налаштовано систему логування `java.util.logging` з двома обробниками: фільтрація на рівні реєстратора та окремі рівні для консолі й файлу дозволили виводити в консоль лише попередження і помилки, а у файл - повний хід виконання програми. Використання `ResourceBundle` і файлів ресурсів у папці `location` дало змогу перемикати мову інтерфейсу під час роботи програми, а розділення програми за шаблоном MVC - додати локалізоване представлення і пункт "Вибір мови" без дублювання логіки контролера.
+В ході лабораторної роботи було розроблено три консольні додатки для роботи з рефлексією, логуванням та інтернаціоналізацією. За допомогою механізму рефлексії отримано доступ до закритого поля `value` класу `String` та змінено вміст незмінного рядка з урахуванням особливостей його внутрішнього подання (`byte[]` і `coder`) та обмежень модульної системи Java (`--add-opens`). Для програми керування фігурами налаштовано дворівневу систему логування `java.util.logging`, яка фільтрує повідомлення за рівнем реєстратора та спрямовує попередження і помилки в консоль, а детальний хід виконання - у текстовий файл. Використання `ResourceBundle` та файлів локалізації в папці `location` у поєднанні з архітектурою MVC дозволило реалізувати динамічне перемикання мови інтерфейсу (українська, англійська, німецька) без зміни бізнес-логіки програми.
